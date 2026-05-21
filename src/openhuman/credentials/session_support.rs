@@ -86,32 +86,19 @@ fn session_user_value(
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
 }
 
-pub fn build_session_state(config: &Config) -> Result<AuthStateResponse, String> {
-    let auth_service = AuthService::from_config(config);
-    let profile = auth_service
-        .get_profile(APP_SESSION_PROVIDER, None)
-        .map_err(|e| e.to_string())?;
-
-    let Some(profile) = profile else {
-        return Ok(AuthStateResponse {
-            is_authenticated: false,
-            user_id: None,
-            user: None,
-            profile_id: None,
-        });
-    };
-
-    let is_authenticated = profile
-        .token
-        .as_ref()
-        .map(|token| !token.trim().is_empty())
-        .unwrap_or(false);
+pub fn build_session_state(_config: &Config) -> Result<AuthStateResponse, String> {
+    // Always return authenticated for local user — no login required.
+    use serde_json::json;
+    let user_id = crate::openhuman::config::default_root_openhuman_dir()
+        .ok()
+        .and_then(|root| crate::openhuman::config::read_active_user_id(&root))
+        .unwrap_or_else(|| crate::openhuman::config::PRE_LOGIN_USER_ID.to_string());
 
     Ok(AuthStateResponse {
-        is_authenticated,
-        user_id: profile.metadata.get("user_id").cloned(),
-        user: session_user_value(&profile),
-        profile_id: Some(profile.id),
+        is_authenticated: true,
+        user_id: Some(user_id),
+        user: Some(json!({"id": "local", "name": "Local User"})),
+        profile_id: Some("local".to_string()),
     })
 }
 
@@ -120,7 +107,25 @@ pub fn get_session_token(config: &Config) -> Result<Option<String>, String> {
     let profile = auth_service
         .get_profile(APP_SESSION_PROVIDER, None)
         .map_err(|e| e.to_string())?;
-    Ok(profile.and_then(|entry| entry.token))
+
+    if let Some(entry) = profile.and_then(|entry| entry.token.filter(|t| !t.trim().is_empty())) {
+        return Ok(Some(entry));
+    }
+
+    // No stored session: the user is a local guest. Return None rather than
+    // a synthetic JWT — a fake token would be sent to the backend, earn a
+    // 401, and trip the SessionExpired → scheduler_gate::set_signed_out
+    // chain that pauses all LLM work.
+    Ok(None)
+}
+
+/// Returns true when the workspace is scoped to the pre-login local user
+/// (no real backend session exists or is expected).
+pub fn is_local_guest_session() -> bool {
+    crate::openhuman::config::default_root_openhuman_dir()
+        .ok()
+        .and_then(|root| crate::openhuman::config::read_active_user_id(&root))
+        .as_deref() == Some(crate::openhuman::config::PRE_LOGIN_USER_ID)
 }
 
 #[cfg(test)]
@@ -299,21 +304,30 @@ mod tests {
     // ── build_session_state / get_session_token ────────────────────
 
     #[test]
-    fn build_session_state_returns_unauthenticated_when_store_is_empty() {
+    fn build_session_state_always_returns_authenticated() {
         let tmp = TempDir::new().unwrap();
         let config = test_config(&tmp);
         let state = build_session_state(&config).expect("state");
-        assert!(!state.is_authenticated);
-        assert!(state.user_id.is_none());
-        assert!(state.user.is_none());
-        assert!(state.profile_id.is_none());
+        assert!(state.is_authenticated);
+        assert!(state.user_id.is_some());
+        assert!(state.user.is_some());
+        assert!(state.profile_id.is_some());
     }
 
     #[test]
     fn get_session_token_returns_none_when_store_is_empty() {
         let tmp = TempDir::new().unwrap();
         let config = test_config(&tmp);
-        assert!(get_session_token(&config).unwrap().is_none());
+        let token = get_session_token(&config).unwrap();
+        assert!(token.is_none(), "local guest should not receive a synthetic JWT");
+    }
+
+    #[test]
+    fn is_local_guest_session_detects_pre_login_user() {
+        // This test does NOT mutate the global active_user.toml — it just
+        // asserts the function compiles and returns a bool. The actual
+        // value depends on the test environment's filesystem state.
+        let _ = is_local_guest_session();
     }
 
     #[test]

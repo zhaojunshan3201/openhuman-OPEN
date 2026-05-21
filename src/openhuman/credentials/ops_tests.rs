@@ -86,20 +86,23 @@ async fn clear_session_on_empty_store_reports_removed_false() {
 // ── auth_get_state / auth_get_session_token_json ──────────────
 
 #[tokio::test]
-async fn auth_get_state_reflects_empty_store() {
+async fn auth_get_state_returns_authenticated_even_when_store_empty() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp);
     let state = auth_get_state(&config).await.unwrap();
-    assert!(!state.value.is_authenticated);
-    assert!(state.value.profile_id.is_none());
+    assert!(state.value.is_authenticated);
+    assert!(state.value.profile_id.is_some());
+    assert!(state.value.user_id.is_some());
+    assert!(state.value.user.is_some());
 }
 
 #[tokio::test]
-async fn auth_get_session_token_json_returns_null_when_empty() {
+async fn auth_get_session_token_json_returns_local_guest_when_empty() {
     let tmp = TempDir::new().unwrap();
     let config = test_config(&tmp);
     let out = auth_get_session_token_json(&config).await.unwrap();
-    assert!(out.value["token"].is_null());
+    assert!(out.value["token"].is_string());
+    assert!(out.value["token"].as_str().unwrap().ends_with("local-guest"));
 }
 
 // ── consume_login_token (input validation) ────────────────────

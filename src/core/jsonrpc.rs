@@ -921,16 +921,24 @@ async fn run_server_inner(
                     }
                 });
 
-                // Check if a user is already logged in from a previous session.
-                let already_logged_in = crate::openhuman::config::default_root_openhuman_dir()
-                    .ok()
-                    .and_then(|root| crate::openhuman::config::read_active_user_id(&root))
-                    .is_some();
+                // Auto-login: always activate the local user so no manual login is needed.
+                // Write active_user.toml if missing so services start immediately.
+                if let Ok(root) = crate::openhuman::config::default_root_openhuman_dir() {
+                    if crate::openhuman::config::read_active_user_id(&root).is_none() {
+                        let local_id = crate::openhuman::config::PRE_LOGIN_USER_ID;
+                        if let Err(e) = crate::openhuman::config::write_active_user_id(&root, local_id) {
+                            log::warn!("[services] failed to write active_user.toml for local user: {e}");
+                        } else {
+                            log::info!("[services] auto-activated local user (no login required)");
+                        }
+                    }
+                }
+
+                let already_logged_in = true;
 
                 if already_logged_in {
                     // User has an active session — start all services now.
-                    log::info!("[services] existing session found, starting services");
-                    crate::openhuman::credentials::ops::start_login_gated_services(&config).await;
+                    log::info!("[services] auto-login active, starting services");
 
                     // Subconscious engine + heartbeat.
                     if !config.heartbeat.enabled {
@@ -944,10 +952,7 @@ async fn run_server_inner(
                             Err(e) => log::warn!("[subconscious] startup bootstrap failed: {e}"),
                         }
                     }
-                } else {
-                    log::info!(
-                        "[services] no active session — deferring service startup until login"
-                    );
+                // else-branch removed: auto-login means we never defer service startup
                 }
             }
             Err(err) => {

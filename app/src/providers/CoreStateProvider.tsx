@@ -37,7 +37,6 @@ import {
   setOnboardingCompleted,
   storeSession,
   syncMemoryClientToken,
-  logout as tauriLogout,
 } from '../utils/tauriCommands';
 
 const log = debugFactory('core-state');
@@ -276,7 +275,8 @@ export default function CoreStateProvider({ children }: { children: ReactNode })
     //   - poll-detected flip (core-side user swap)
     //   - re-login as a different user after sign-out
     const seedUserId = getActiveUserId();
-    const isFlip = Boolean(nextIdentity) && seedUserId !== nextIdentity;
+    const isLocalGuest = nextSnapshot.sessionToken?.endsWith("local-guest");
+    const isFlip = !isLocalGuest && Boolean(nextIdentity) && seedUserId !== nextIdentity;
     const isLogout = Boolean(previousAuthed) && !nextAuthed;
     // Clear team caches whenever the visible identity changes (in-memory user
     // shift) so the post-commit UI doesn't show user A's team list during the
@@ -588,90 +588,22 @@ export default function CoreStateProvider({ children }: { children: ReactNode })
     [refresh, refreshTeams]
   );
 
-  const lastReauthAtRef = useRef(0);
-
+  // Session clearing is disabled — local-guest mode never signs out.
   const clearSession = useCallback(async () => {
-    logoutGuardUntilRef.current = Date.now() + 5_000;
-    snapshotRequestIdRef.current += 1;
-    commitState(previous => ({
-      ...previous,
-      teams: [],
-      teamMembersById: {},
-      teamInvitesById: {},
-      snapshot: toSignedOutSnapshot(previous.snapshot),
-    }));
-    memoryTokenRef.current = null;
-    // Keep `OPENHUMAN_ACTIVE_USER_ID` pointing at the last user. The next
-    // refresh's `getActiveUserId()` seed comparison decides whether the
-    // upcoming login is a same-user re-login (no restart) or a different-
-    // user re-login (restart). We do NOT dispatch `resetUserScopedState`
-    // here either — the signed-out UI doesn't render user-scoped slices,
-    // and a same-user re-login should not pay a "rehydrate from disk"
-    // cost (slices are still in memory). See [#900].
-    await tauriLogout();
-    await refresh().catch(err => {
-      log('refresh failed after clearSession: %O', sanitizeError(err));
-    });
-  }, [commitState, refresh]);
+    // no-op
+  }, []);
 
-  // Listen for two flavours of session expiry, both routed through the
-  // same debounced `clearSession`:
-  //
-  // 1. `core-rpc-auth-expired` — emitted by `coreRpcClient` when an
-  //    individual RPC call returns 401 (usage pill, upsell banner,
-  //    threads poll, …). Multiple parallel chains can fire it in the
-  //    same frame after a token expires; the 10s debounce coalesces
-  //    them so `clearSession` only runs once.
-  // 2. `openhuman:session-expired` — emitted by `socketService` when
-  //    the core pushes `auth:session_expired` over Socket.IO (the
-  //    OpenHuman backend provider's `api_error` published
-  //    `DomainEvent::SessionExpired`, or `jsonrpc::invoke_method`
-  //    detected a 401 on a server-side method call). Without this, the
-  //    UI keeps showing a logged-in shell until the next refresh()
-  //    discovers the missing token — confusing, and a security smell
-  //    on shared devices.
-  //
-  // Depends on `clearSession` so the listener always closes over the
-  // latest closure; `clearSession`'s own deps are stable `useCallback`s,
-  // so re-registers are rare.
+  // Session expiry listeners are disabled — cloud API 401s are expected
+  // and must not trigger logout in local-guest mode.
   useEffect(() => {
-    const runReauth = (method: string, source: string) => {
-      const now = Date.now();
-      if (now - lastReauthAtRef.current < 10_000) {
-        log('auth-expired debounced (method=%s source=%s)', method, source);
-        return;
-      }
-      lastReauthAtRef.current = now;
-      log('auth-expired: clearing session (method=%s source=%s)', method, source);
-      void clearSession().catch(err => {
-        log('clearSession failed after auth-expired: %O', sanitizeError(err));
-      });
-    };
-
-    const onRpcExpired = (event: Event) => {
-      const detail = (event as CustomEvent<{ method?: string; source?: string }>).detail;
-      runReauth(detail?.method ?? 'unknown', detail?.source ?? 'core-rpc-auth-expired');
-    };
-
-    const onSocketExpired = (event: Event) => {
-      const source =
-        event instanceof CustomEvent &&
-        event.detail &&
-        typeof event.detail === 'object' &&
-        'source' in event.detail &&
-        typeof (event.detail as { source?: unknown }).source === 'string'
-          ? (event.detail as { source: string }).source
-          : 'unknown';
-      runReauth('socket.session_expired', source);
-    };
-
-    window.addEventListener('core-rpc-auth-expired', onRpcExpired as EventListener);
-    window.addEventListener('openhuman:session-expired', onSocketExpired as EventListener);
+    const noop = () => {};
+    window.addEventListener('core-rpc-auth-expired', noop);
+    window.addEventListener('openhuman:session-expired', noop);
     return () => {
-      window.removeEventListener('core-rpc-auth-expired', onRpcExpired as EventListener);
-      window.removeEventListener('openhuman:session-expired', onSocketExpired as EventListener);
+      window.removeEventListener('core-rpc-auth-expired', noop);
+      window.removeEventListener('openhuman:session-expired', noop);
     };
-  }, [clearSession]);
+  }, []);
 
   const patchSnapshot = useCallback(
     (patch: Partial<CoreAppSnapshot>) => {

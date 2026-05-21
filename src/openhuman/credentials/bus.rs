@@ -55,6 +55,20 @@ impl EventHandler for SessionExpiredSubscriber {
             return;
         };
 
+        // Local guest sessions have no backend token — 401 / "no session"
+        // errors from backend API calls are expected and should NOT pause
+        // LLM work. Skipping the teardown keeps the scheduler gate open so
+        // the local user can still use direct cloud providers (DeepSeek,
+        // Ollama, etc.) without a backend login.
+        if crate::openhuman::credentials::session_support::is_local_guest_session() {
+            tracing::info!(
+                source = %source,
+                reason = %reason,
+                "[auth] SessionExpired ignored for local guest — keeping LLM gate open"
+            );
+            return;
+        }
+
         tracing::warn!(
             source = %source,
             reason = %reason,

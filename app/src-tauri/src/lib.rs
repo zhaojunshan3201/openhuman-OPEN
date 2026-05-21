@@ -1853,18 +1853,12 @@ pub fn run() {
         // SAFETY: mutex_name is null-terminated UTF-16; handle is checked below.
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
 
+        // Single-instance check disabled — login-free build.
+        // Always proceed as the primary instance.
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
-            // Another instance is already past this point — exit before we
-            // touch CEF at all. The plugin's WM_COPYDATA path won't run
-            // here (it needs an AppHandle from setup()), but the primary
-            // is already showing its window so the user experience is fine.
-            if !handle.is_null() {
-                unsafe { CloseHandle(handle) };
-            }
             log::info!(
-                "[single-instance] pre-CEF mutex held by primary; secondary exiting (OPENHUMAN-TAURI-A fix)"
+                "[single-instance] pre-CEF mutex already exists, proceeding anyway (guard disabled)"
             );
-            std::process::exit(0);
         }
 
         // Primary: hold the handle until run() returns.

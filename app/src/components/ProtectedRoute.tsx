@@ -15,7 +15,7 @@ interface ProtectedRouteProps {
  * which redirects between `/onboarding` and the rest of the app based
  * on `onboarding_completed`.
  */
-const ProtectedRoute = ({ children, requireAuth = true, redirectTo }: ProtectedRouteProps) => {
+const ProtectedRoute = ({ children, requireAuth = false, redirectTo }: ProtectedRouteProps) => {
   const { isBootstrapping, snapshot } = useCoreState();
 
   if (isBootstrapping) {

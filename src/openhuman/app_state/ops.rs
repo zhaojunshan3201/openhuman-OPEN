@@ -449,12 +449,17 @@ pub async fn snapshot() -> Result<RpcOutcome<AppStateSnapshot>, String> {
     let mut auth = build_session_state(&config)?;
     let session_token = get_session_token(&config)?;
     let stored_user = sanitize_snapshot_user(auth.user.clone());
+    let is_local_guest = crate::openhuman::credentials::session_support::is_local_guest_session();
     let current_user = if let Some(token) = session_token.clone().filter(|t| !t.trim().is_empty()) {
-        match fetch_current_user_cached(&config, &token).await {
-            Ok(fresh_user) => fresh_user.or(stored_user.clone()),
-            Err(error) => {
-                warn!("{LOG_PREFIX} current user refresh failed; using stored snapshot fallback: {error}");
-                stored_user.clone()
+        if is_local_guest {
+            stored_user.clone()
+        } else {
+            match fetch_current_user_cached(&config, &token).await {
+                Ok(fresh_user) => fresh_user.or(stored_user.clone()),
+                Err(error) => {
+                    warn!("{LOG_PREFIX} current user refresh failed; using stored snapshot fallback: {error}");
+                    stored_user.clone()
+                }
             }
         }
     } else {
@@ -464,11 +469,21 @@ pub async fn snapshot() -> Result<RpcOutcome<AppStateSnapshot>, String> {
     let local_state = load_stored_app_state(&config)?;
     let runtime = build_runtime_snapshot(&config).await;
 
+    // Local guest: skip onboarding — all features are unlocked immediately.
+    let (onboarding_completed, chat_onboarding_completed) = if is_local_guest {
+        (true, true)
+    } else {
+        (
+            config.onboarding_completed,
+            config.chat_onboarding_completed,
+        )
+    };
+
     debug!(
         "{LOG_PREFIX} snapshot auth={} onboarding={} chat_onboarding={} analytics={} meet_handoff={} si_active={} local_ai_state={} autocomplete_phase={} service_state={:?}",
         auth.is_authenticated,
-        config.onboarding_completed,
-        config.chat_onboarding_completed,
+        onboarding_completed,
+        chat_onboarding_completed,
         config.observability.analytics_enabled,
         config.meet.auto_orchestrator_handoff,
         runtime.screen_intelligence.session.active,
@@ -482,8 +497,8 @@ pub async fn snapshot() -> Result<RpcOutcome<AppStateSnapshot>, String> {
             auth,
             session_token,
             current_user,
-            onboarding_completed: config.onboarding_completed,
-            chat_onboarding_completed: config.chat_onboarding_completed,
+            onboarding_completed,
+            chat_onboarding_completed,
             analytics_enabled: config.observability.analytics_enabled,
             meet_auto_orchestrator_handoff: config.meet.auto_orchestrator_handoff,
             local_state,
